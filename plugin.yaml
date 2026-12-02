@@ -1,6 +1,6 @@
 name: hutch-grok-tools
 kind: standalone
-version: 1.1.0
+version: 1.1.1
 description: "Routes Hermes' Grok-backed tools through the Hutch relay: the built-in x_search (tool override, tools.override-gated) and a `hutch` web_search provider — same tool names, parameters and result shapes; only transport and credential change."
 author: Evgenii (smwbev)
 homepage: https://github.com/smwbev/hutch-grok-tools

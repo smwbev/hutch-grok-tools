@@ -186,9 +186,11 @@ model_not_found`) — do not copy it into `web.hutch.model`.
   string, so relay logs are honest about who is calling.
 - No network in `is_available()` / `check_fn` (they run on every `hermes tools` repaint and
   toolset build); nothing is read from env or config at import time.
-- Requires Hermes ≥ 0.21.3 (`requires_hermes` in the manifest). On an older tree the x_search
-  override logs which core helpers are missing and registers nothing; the web provider is
-  unaffected.
+- Requires Hermes ≥ 0.21.3 (`requires_hermes` in the manifest). The x_search helpers are taken
+  from core wherever this Hermes keeps them, falling back to the plugin's vendored copy (see
+  **Compatibility**), so a core refactor no longer drops the override. The startup log says which
+  source is live: `x_search now routes through the Hutch relay (helpers: …)`. The web provider
+  does not depend on any of this.
 
 ## Relay contract (verified 2026-09-19 against CLIProxyAPI `05391d7`)
 
@@ -209,7 +211,13 @@ model_not_found`) — do not copy it into `web.hutch.model`.
 PYTHONPATH=/path/to/hermes-agent python -m pytest tests/ -q
 ```
 
-43 tests, no network. **x_search (26):** registration contract (name/toolset/override/core
+51 tests, no network. CI runs them on every push and daily against three Hermes refs: `main`,
+v0.23.5 (last release with `tools/x_search_tool.py`) and v0.21.6 (`.github/workflows/tests.yml`). **x_search helper resolution (8):** new core path wins over the
+old one, the old one serves pre-v0.23.6 trees, a core missing any seam is skipped, the vendored
+copy takes over (announced once) when no core layout exists and still registers and answers end to
+end, its retry loop retries 5xx, and a drift guard checks the vendored copy against whichever core
+the tree ships (parameters, defaults, signatures, parser and filter behaviour).
+**x_search override (26):** registration contract (name/toolset/override/core
 parameters identity), graceful degradation when the grant is missing (both denial shapes incl.
 the real `PluginToolOverrideError`) or the core module is absent — the web provider registers
 regardless — `check_fn` semantics, request shape, transport must be core's retry loop, parsing
@@ -234,8 +242,28 @@ registry (like `image_gen.provider`), keeping origin-pinning for the OAuth beare
 that lands, the override half of this plugin can go; the web provider is already the intended
 shape.
 
+## Compatibility
+
+`x_search` borrows its schema, payload builder, retry loop and parsers from Hermes core, looked
+up in this order:
+
+| Hermes | Where the helpers live | Used |
+|---|---|---|
+| v0.23.6+ (after 2026-11-30) | `plugins/web/xai/x_search.py` | ✅ |
+| v0.21.3 – v0.23.5 | `tools/x_search_tool.py` | ✅ |
+| any future layout | — | vendored copy in `_x_search_compat.py`, one WARNING at first use |
+
+The startup log names the source: `x_search now routes through the Hutch relay (helpers: …)`.
+If it says `vendored`, x_search still works; update the plugin to pick up upstream changes.
+
 ## Changelog
 
+- **1.1.1** — fix: on Hermes v0.23.6+ the x_search override was silently skipped because core
+  moved the helpers to `plugins/web/xai/x_search.py`; the stock xAI tool then hid x_search for
+  relay-only users. Helpers now resolve new path → old path → a vendored copy, so the override
+  registers on every Hermes from 0.21.3 on, including future layouts. Startup log names the
+  helper source. 8 new tests incl. a drift guard; daily CI against Hermes `main`, v0.23.5 and
+  v0.21.6.
 - **1.1.0** — renamed to `hutch-grok-tools`; new `hutch` web-search provider
   (`web.search_backend: hutch`), independent of the x_search override grant; x_search tool
   description states availability in terms of `HUTCH_*`.

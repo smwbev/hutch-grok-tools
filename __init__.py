@@ -9,7 +9,8 @@ Two integrations in one plugin:
   registered through ``ctx.register_web_search_provider`` and selected with
   ``web.search_backend: hutch``. No override involved; independent of the x_search grant.
 
-Hermes ships ``x_search`` (``tools/x_search_tool.py``) wired to xAI's Responses API and
+Hermes ships ``x_search`` (``plugins/web/xai/x_search.py``; ``tools/x_search_tool.py`` before
+2026-11-30) wired to xAI's Responses API and
 credentialed exclusively from ``xai-oauth`` or ``XAI_API_KEY``; ``XAI_BASE_URL`` is
 origin-pinned to ``*.x.ai`` so the bearer cannot leak to a foreign host. That makes the tool
 unusable for people whose xAI access is a relay (CLIProxyAPI) rather than a direct account.
@@ -17,7 +18,8 @@ unusable for people whose xAI access is a relay (CLIProxyAPI) rather than a dire
 This plugin re-registers the SAME tool — same name, toolset, schema, result shape — with
 ``override=True`` and swaps only the transport: ``POST {HUTCH_BASE_URL}/responses`` with the
 Hutch key. Everything else (filter validation, payload, retries, response parsing) is imported
-from the core module so the two never drift. The relay forwards the ``{"type": "x_search"}``
+from the core module so the two never drift; when core moves those helpers again, a vendored copy
+(``_x_search_compat.py``) takes over so the tool keeps working on any Hermes version. The relay forwards the ``{"type": "x_search"}``
 server tool to xAI untouched (CLIProxyAPI ``normalizeXAITool`` strips only ``tool_search`` /
 ``apply_patch``) and the answer comes back with ``url_citation`` annotations.
 
@@ -42,7 +44,7 @@ import requests
 logger = logging.getLogger(__name__)
 
 PLUGIN_ID = "hutch-grok-tools"
-PLUGIN_VERSION = "1.1.0"
+PLUGIN_VERSION = "1.1.1"
 PROVIDER = "hutch"
 _USER_AGENT = f"{PLUGIN_ID}/{PLUGIN_VERSION}"
 
@@ -110,25 +112,64 @@ def _check_hutch_x_search() -> bool:
 
 # --------------------------------------------------------------------------- core seams
 #
-# The heavy lifting lives in ``tools/x_search_tool.py``. Its helpers are underscore-private but
-# in the same tree the plugin runs in; importing them is how the schema, payload and parser stay
-# byte-identical to the built-in. Resolved lazily so a core rename degrades to a clear error at
-# call time instead of an import-time crash of plugin loading.
+# The heavy lifting lives in core's x_search module. Its helpers are underscore-private but in the
+# same tree the plugin runs in; importing them is how the schema, payload and parser stay
+# byte-identical to the built-in. Resolution order: the current core path, the pre-2026-11-30
+# path, then the vendored copy. Resolved lazily (per call) so a core move never crashes plugin
+# loading and never silently drops the override (hutch-grok-tools 1.1.0 did, on Hermes v0.23.6).
+
+
+# Where Hermes has kept the x_search helpers, newest first. hermes-agent 254349e445
+# (2026-11-30, first released in v0.23.6) moved them from tools/ into the bundled xAI web plugin.
+_CORE_MODULES = ("plugins.web.xai.x_search", "tools.x_search_tool")
+_VENDORED = "vendored"
+_warned_vendored = False
+
+
+def _missing_seams(module: Any) -> List[str]:
+    return [n for n in _CORE_SEAMS if not hasattr(module, n)]
+
+
+def _resolve_core() -> tuple[Any, str, List[str]]:
+    """``(module, source, notes)``: the first core module that has every seam, else the vendored
+    copy. ``notes`` says why each core candidate was skipped (empty when core was used)."""
+    import importlib
+
+    notes: List[str] = []
+    for name in _CORE_MODULES:
+        try:
+            module = importlib.import_module(name)
+        except ImportError as exc:
+            notes.append(f"{name}: not importable ({exc})")
+            continue
+        missing = _missing_seams(module)
+        if missing:
+            notes.append(f"{name}: lacks {', '.join(missing)}")
+            continue
+        return module, name, notes
+    from . import _x_search_compat as vendored
+    return vendored, _VENDORED, notes
 
 
 def _core():
-    """The core module with every seam this plugin borrows verified present.
-
-    Those helpers are underscore-private and appeared together in Hermes 0.21.3; an older tree
-    must produce one clear error naming the requirement, not an AttributeError from mid-handler.
-    """
-    import tools.x_search_tool as core  # noqa: WPS433 — late import is the point
-    missing = [n for n in _CORE_SEAMS if not hasattr(core, n)]
-    if missing:
-        raise RuntimeError(
-            f"tools.x_search_tool lacks {', '.join(missing)} — {PLUGIN_ID} needs Hermes >= 0.21.3"
+    """The module whose helpers the handler uses: live core when it has every seam this plugin
+    borrows, otherwise the vendored copy (``_x_search_compat.py``). Never raises for a moved or
+    renamed core; the fallback is announced once with a WARNING so it doesn't go unnoticed."""
+    global _warned_vendored
+    module, source, notes = _resolve_core()
+    if source == _VENDORED and not _warned_vendored:
+        _warned_vendored = True
+        logger.warning(
+            "%s: Hermes core x_search helpers not found (%s); using the plugin's vendored copy. "
+            "x_search keeps working; update %s to track upstream changes.",
+            PLUGIN_ID, "; ".join(notes) or "no candidates", PLUGIN_ID,
         )
-    return core
+    return module
+
+
+def core_source() -> str:
+    """Which implementation is live: a core module path or ``"vendored"``. For diagnostics."""
+    return _resolve_core()[1]
 
 
 _CORE_SEAMS = (
@@ -279,6 +320,7 @@ def _register_x_search_override(ctx: Any) -> None:
     try:
         core = _core()
         schema = _hutch_schema(core.X_SEARCH_SCHEMA)
+        source = core_source()
     except Exception as exc:
         logger.warning("%s: core x_search tool not importable (%s); x_search override skipped", PLUGIN_ID, exc)
         return
@@ -301,7 +343,7 @@ def _register_x_search_override(ctx: Any) -> None:
         # "plugin module active in multiple profiles" — the snippet alone would mislead there.
         logger.warning("%s\n(core said: %s)", _OVERRIDE_HELP, exc)
         return
-    logger.info("%s: x_search now routes through the Hutch relay", PLUGIN_ID)
+    logger.info("%s: x_search now routes through the Hutch relay (helpers: %s)", PLUGIN_ID, source)
 
 
 def _register_web_search_provider(ctx: Any) -> None:

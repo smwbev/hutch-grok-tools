@@ -44,9 +44,10 @@ def plugin(monkeypatch):
 
 
 @pytest.fixture
-def core():
-    import tools.x_search_tool as core
-    return core
+def core(plugin):
+    """Whatever module the plugin resolved (core on any Hermes layout, else the vendored copy);
+    patching its attributes is what the handler sees."""
+    return plugin._core()
 
 
 class _Ctx:
@@ -189,7 +190,7 @@ def test_register_survives_denied_override_with_actionable_warning(plugin, exc, 
 
 def test_register_skips_cleanly_when_core_tool_missing(plugin, monkeypatch, caplog):
     def broken():
-        raise ImportError("no tools.x_search_tool")
+        raise ImportError("no x_search helpers anywhere")
 
     monkeypatch.setattr(plugin, "_core", broken)
     ctx = _Ctx()
